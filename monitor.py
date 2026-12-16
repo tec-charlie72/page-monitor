@@ -1,10 +1,31 @@
 import hashlib
 import os
+import re
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
 
 URL = os.environ.get("TARGET_URL", "https://example.com")
 HASH_FILE = "last_hash.txt"
+
+
+def extract_pending_inspections(html):
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style"]):
+        tag.decompose()
+
+    # Find the text node matching "Pending Inspections" (case-insensitive)
+    heading = soup.find(string=re.compile(r"Pending Inspections", re.IGNORECASE))
+    if not heading:
+        raise ValueError("Could not find 'Pending Inspections' section on the page.")
+
+    # Locate the table immediately following the "Pending Inspections" heading
+    target_table = heading.find_next("table")
+    if not target_table:
+        raise ValueError("Found 'Pending Inspections' heading, but no table below it.")
+
+    clean_text = " ".join(target_table.stripped_strings)
+    print(f"Monitored text: {clean_text}")
+    return clean_text
 
 
 def get_page_hash(url):
@@ -22,12 +43,8 @@ def get_page_hash(url):
         html = page.content()
         browser.close()
 
-    soup = BeautifulSoup(html, "html.parser")
-    for tag in soup(["script", "style"]):
-        tag.decompose()
-
-    clean_text = " ".join(soup.stripped_strings)
-    return hashlib.sha256(clean_text.encode("utf-8")).hexdigest()
+    target_text = extract_pending_inspections(html)
+    return hashlib.sha256(target_text.encode("utf-8")).hexdigest()
 
 
 def main():
@@ -42,13 +59,13 @@ def main():
         f.write(current_hash)
 
     if not last_hash:
-        print("First run: saved initial page hash.")
+        print("First run: saved initial table hash.")
     elif current_hash != last_hash:
-        print(f"ALERT: Page changed! ({URL})")
+        print(f"ALERT: Pending Inspections table changed! ({URL})")
         with open("changed.flag", "w", encoding="utf-8") as f:
             f.write("changed")
     else:
-        print("No changes detected.")
+        print("No changes detected in Pending Inspections.")
 
 
 if __name__ == "__main__":

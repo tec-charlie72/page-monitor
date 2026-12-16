@@ -8,24 +8,23 @@ URL = os.environ.get("TARGET_URL", "https://example.com")
 HASH_FILE = "last_hash.txt"
 
 
-def extract_pending_inspections(html):
+def find_target_text(html):
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup(["script", "style"]):
         tag.decompose()
 
-    # Find the text node matching "Pending Inspections" (case-insensitive)
-    heading = soup.find(string=re.compile(r"Pending Inspections", re.IGNORECASE))
+    # Match "Pending Inspection" or "Pending Inspections" (singular or plural)
+    heading = soup.find(string=re.compile(r"Pending Inspection", re.IGNORECASE))
     if not heading:
-        raise ValueError("Could not find 'Pending Inspections' section on the page.")
+        return None
 
-    # Locate the table immediately following the "Pending Inspections" heading
     target_table = heading.find_next("table")
-    if not target_table:
-        raise ValueError("Found 'Pending Inspections' heading, but no table below it.")
+    if target_table:
+        return " ".join(target_table.stripped_strings)
 
-    clean_text = " ".join(target_table.stripped_strings)
-    print(f"Monitored text: {clean_text}")
-    return clean_text
+    # Fallback: grab the parent container if LADBS uses <div> layout instead of <table>
+    parent = heading.find_parent(["div", "section", "tr"])
+    return " ".join(parent.stripped_strings) if parent else None
 
 
 def get_page_hash(url):
@@ -39,12 +38,34 @@ def get_page_hash(url):
             )
         )
         page = context.new_page()
-        page.goto(url, wait_until="networkidle", timeout=30000)
-        html = page.content()
+        page.goto(url, wait_until="domcontentloaded", timeout=30000)
+
+        # Wait briefly for dynamic tables or iframes to finish rendering
+        page.wait_for_timeout(4000)
+
+        # Check main page first, then any embedded iframes
+        all_html = [page.content()]
+        for frame in page.frames:
+            try:
+                all_html.append(frame.content())
+            except Exception:
+                pass
+
         browser.close()
 
-    target_text = extract_pending_inspections(html)
-    return hashlib.sha256(target_text.encode("utf-8")).hexdigest()
+    for html in all_html:
+        target_text = find_target_text(html)
+        if target_text:
+            print(f"Monitored text: {target_text}")
+            return hashlib.sha256(target_text.encode("utf-8")).hexdigest()
+
+    # Diagnostic output if the heading still isn't found
+    soup = BeautifulSoup(all_html[0], "html.parser")
+    for tag in soup(["script", "style"]):
+        tag.decompose()
+    preview = " ".join(soup.stripped_strings)[:1000]
+    print(f"DEBUG - Page text seen by script: {preview}")
+    raise ValueError("Could not find 'Pending Inspection' section on the page.")
 
 
 def main():
@@ -59,9 +80,9 @@ def main():
         f.write(current_hash)
 
     if not last_hash:
-        print("First run: saved initial table hash.")
+        print("First run: saved initial section hash.")
     elif current_hash != last_hash:
-        print(f"ALERT: Pending Inspections table changed! ({URL})")
+        print(f"ALERT: Pending Inspections changed! ({URL})")
         with open("changed.flag", "w", encoding="utf-8") as f:
             f.write("changed")
     else:
